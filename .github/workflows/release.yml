@@ -1,0 +1,52 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Put the OpenSubtitles key into the build
+        shell: pwsh
+        env:
+          OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+        run: |
+          if (-not $env:OPENSUBTITLES_API_KEY) { throw "The OPENSUBTITLES_API_KEY secret is not set." }
+          $source = Get-Content app\ApiKey.cs -Raw
+          $source.Replace('Value = ""', "Value = `"$env:OPENSUBTITLES_API_KEY`"") | Set-Content app\ApiKey.cs
+
+      - name: Put the version of the tag into the build
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "The tag must look like v1.2.3." }
+          $source = Get-Content app\Program.cs -Raw
+          $source -replace 'Version\("[0-9.]+"\)', "Version(`"$version.0`")" | Set-Content app\Program.cs
+
+      - name: Build the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /codepage:65001 /target:winexe /out:build\FindSubtitles.exe /resource:LICENSE,FindSubtitles.LICENSE `
+            /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll `
+            /r:System.Web.Extensions.dll app\*.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash build\FindSubtitles.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  FindSubtitles.exe" | Out-File build\FindSubtitles.exe.sha256 -Encoding ascii
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" build\FindSubtitles.exe build\FindSubtitles.exe.sha256 `
+            --title "Find Subtitles ${{ github.ref_name }}" --generate-notes
